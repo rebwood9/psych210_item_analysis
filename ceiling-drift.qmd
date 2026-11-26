@@ -17,8 +17,6 @@ library(easystats)
 library(marginaleffects)
 library(mirt)
 
-options(marginaleffects_safe = FALSE)
-
 student <- read_csv(
   file.path("data", "student-level.csv"),
   show_col_types = FALSE
@@ -46,8 +44,9 @@ ggplot(student, aes(x = exam_pct * 100)) +
   geom_vline(xintercept = 90, linetype = "dashed", color = "grey40") +
   geom_text(
     data = ceiling_share,
-    aes(x = 40, y = Inf, label = paste0(round(share_90 * 100), "% at or above 90")),
+    aes(x = 30, y = Inf, label = paste0(round(share_90 * 100), "% at or above 90")),
     vjust = 1.5,
+    hjust = 0,
     inherit.aes = FALSE
   ) +
   facet_grid(semester ~ exam) +
@@ -59,6 +58,8 @@ ggplot(student, aes(x = exam_pct * 100)) +
   theme_minimal(base_size = 13) +
   theme(plot.title = element_text(face = "bold"), panel.grid.minor = element_blank())
 ```
+
+Exam distribution scores show that in the fall there is a clear ceiling effect with most students scoring above 90% on every exam. In the spring, there is a wider distribution centered around 75-85%. There is a spike at 100% on spring exam 3 due to extra credit being awarded for this exam. Fall scores have little room to vary. 
 
 ## Items near ceiling
 
@@ -75,73 +76,11 @@ item_data |>
   )
 ```
 
-## Same slope, two scales
-
-One model (online homework, separate). The left panel is the scale the model is fit on; the right panel is what the same slopes look like as probabilities.
-
-```{r}
-#| label: fig-two-scales
-#| fig-width: 9
-#| fig-height: 4.5
-
-online_mean <- mean(student$hw_online_cum)
-online_sd <- sd(student$hw_online_cum)
-
-online_grid <- seq(
-  quantile(item_data$hw_online_z, 0.02),
-  max(item_data$hw_online_z),
-  length.out = 40
-)
-
-two_scales <- c(
-  "Log-odds (model scale)" = "link",
-  "Probability correct" = "response"
-) |>
-  map(\(t) {
-    avg_predictions(
-      item_models$separate_online,
-      newdata = datagrid(
-        model = item_models$separate_online,
-        hw_online_z = online_grid,
-        semester = c("fall", "spring"),
-        exam = levels(item_data$exam),
-        instructor = "marshall"
-      ),
-      by = c("hw_online_z", "semester"),
-      type = t,
-      re.form = NA
-    ) |>
-      as_tibble()
-  }) |>
-  list_rbind(names_to = "scale") |>
-  mutate(hw_online_pct = (hw_online_z * online_sd + online_mean) * 100)
-
-ggplot(two_scales, aes(x = hw_online_pct, y = estimate, color = semester, fill = semester)) +
-  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.2, color = NA) +
-  geom_line(linewidth = 1) +
-  facet_wrap(~scale, scales = "free_y") +
-  scale_color_manual(values = c(fall = "#4C72B0", spring = "#C44E52")) +
-  scale_fill_manual(values = c(fall = "#4C72B0", spring = "#C44E52")) +
-  labs(
-    title = "Online Homework and Correct Answers",
-    subtitle = "Typical Marshall student and item, averaged over exams",
-    x = "Cumulative online homework (%)",
-    y = NULL,
-    color = "Semester",
-    fill = "Semester"
-  ) +
-  theme_minimal(base_size = 13) +
-  theme(
-    plot.title = element_text(face = "bold"),
-    plot.subtitle = element_text(color = "grey40"),
-    panel.grid.minor = element_blank(),
-    legend.position = "bottom"
-  )
-```
+Does the ceiling sit in the item pool or only in the totals? The share of items with at least 95% correct in fall:exam 01 is 44%, fall:exam 02 60% with less overall questions, fall: exam 03 61% with a similar number of questions to exam 02. In spring we see a considerable drop in number of items with at least 95% correct spring: exam 01 there are 3% (n = 3) questions that score at least 95% correct, spring: exam 02 6% (n = 5), and spring: exam 03 3% (n = 2). Roughly half of the fall items were answered correctly by nearly everyone who saw them, and these items can't separate stronger from weaker students -- this is why the discrimination index looked lower in fall (from drift-comparison.qmd).
 
 # 2. Accounting for the ceiling at the student level
 
-Same structure as `models.qmd`, with an ordered beta outcome on `exam_pct` (0–1, allows exact 0s and 1s). Coefficients are on the logit scale.
+Same structure as `models.qmd`, with an ordered beta outcome on `exam_pct` (0–1, allows exact 0s and 1s). Coefficients are on the logit scale so the cieling no longer distorts the fit.
 
 ```{r}
 #| label: ordbeta-data
@@ -236,6 +175,10 @@ ob_models |>
   mutate(across(where(is.numeric), \(x) round(x, 3)))
 ```
 
+All models converged with positive-definite Hessians. 
+Here we're refitting all of our models using ordered beta models. This serves as a sensitivity analysis that modifies the outcome distribution and scale. This modification links the expected proportion to the predictors through a logit link, so the coefficients are in log odds. We're doing this because we know that there is a ceiling effect in our data. 
+
+From the results, we can infer that our ceiling explanation is supported because the significant interaction between online homework and semester that we found in the separate models previously was significant at p = 0.026, but it's now non-significant where p = 0.763. Written by semester and attendance by semester interactions were non-significant before, and they continue to remain non-significant. All three interactions moved from positive slopes (1.80, 0.38, 0.38) to about zero (-0.016, -0.013, 0.00).
 # 3. Is the semester shift in item difficulty unusual?
 
 ## Benchmark against instructor-level item variation
@@ -302,6 +245,7 @@ list(benchmark = d_bench, marshall_only = d_marshall) |>
   list_rbind(names_to = "model") |>
   mutate(across(where(is.numeric), \(x) round(x, 3)))
 ```
+The drift model found that items vary in difficulty between semesters (SD = 0.727) while the items don't vary as much between sections (each instructors' classes in the same semester; SD = 0.193). This comparison tells us that there is uneven item shift tied to semesters and instructor-to-instructor differences are too small to account for the uneven shift between semesters. Looking to the Marshall only model and the item-by-semester interaction compared to the benchmark model, we see that the shift survives with one instructor -- this comparison allows us to rule out whether the swap from Baber in fall to Wu in spring can explain item shift. Because Marshall's item-by-semester coefficient (SD = 0.705) is similar to the benchmark coefficient (SD = 0.727) we can conclude that the shift between semesters is not due to the shift in instructors since we are only comparing one instructor. 
 
 # 4. IRT: discrimination and person fit
 
@@ -311,7 +255,11 @@ Assumptions:
 
 - One ability per student across Exams 1–3.
 - Only items seen in both semesters, with at least 5 correct and 5 incorrect answers in each semester. Items closer to the ceiling than that give unstable slopes.
-- 2PL only. A 3PL lower asymptote needs far more than ~120 responses per item per semester.
+- 2PL only. A 3PL lower asymptote needs far more than ~120 responses per item per semester.*
+
+2pl means two item parameters for each item. the *intercept* sets the item's overall difficulty, where a lower intercept means a harder item. The *slope* (called a1 in the mirt output) is the discrimination -- how much the log-odds of a correct answer increase when ability goes up by 1 SD. A higher slope means the chance of a correct answer differs more between students of different ability. A slope of 0 means correctness is unrelated to ability. A negative slope means higher-ability students answered correctly less often.
+
+We are using IRT here because an item that nearly everyone answers correctly can't show a difference between the top third and bottom third of students, so the ceiling lowers the index. The IRT slope estimates discrimination separately from difficulty, allowing us to ask the question: do fall items discriminate less than spring items?
 
 ```{r}
 #| label: irt-data
@@ -350,9 +298,9 @@ tibble(
 
 ## Models
 
-`irt_free`: every item's slope and intercept free in each semester; each semester's ability scaled to mean 0, SD 1.
+`irt_free`: every item's slope and intercept free in each semester; each semester's ability scaled to mean 0, SD 1. With this simpler model, we let semesters differ in item difficulty and in the spread of ability. This model forces each item slope to be the same in both semesters.
 
-`irt_equal`: slopes equal across semesters, spring ability variance free. Spring variance > 1 means items discriminate more in spring overall.
+`irt_equal`: slopes equal across semesters, spring ability variance free. Spring variance > 1 means items discriminate more in spring overall. 
 
 ```{r}
 #| label: irt-fit
@@ -405,10 +353,16 @@ irt_slopes |>
   mutate(across(where(is.numeric), \(x) round(x, 3)))
 ```
 
+The spring ability variance is 1.267, with fall fixed at 1 (this is a SD of about 1.13). For one item, the spread of log odds across students equals the slope x ability SD. With the slopes equal between semesters, as spring SD of 1.13 means answers vary with ability about 13% more in spring than in fall. This means spring students may differ more from each other in ability or that spring items may discriminate more. 
+
+A slope in irt_slopes is the change in log-odds of a correct answer per 1 SD of ability, with ability scaled to SD 1 within each semester. The median is used because some fall slopes are extreme, as the plot (below) shows.
+
+Both irt analyses find that student answers depend more on ability in spring than in fall. The equal-slopes model puts the difference at about 13%, and the free-slopes medians put it at about 26% (0.831 vs. 0.661).
+
 ```{r}
 #| label: fig-irt-slopes
 #| fig-width: 6
-#| fig-height: 6
+#| fig-height: 4
 
 ggplot(irt_slopes, aes(x = a_fall, y = a_spring)) +
   geom_abline(linetype = "dashed", color = "grey50") +
@@ -424,9 +378,126 @@ ggplot(irt_slopes, aes(x = a_fall, y = a_spring)) +
   theme(plot.title = element_text(face = "bold"), panel.grid.minor = element_blank())
 ```
 
+```{r}
+#| label: fig-irt-slopes-color
+#| fig-width: 9
+#| fig-height: 4.5
+
+slope_groups <- irt_slopes |>
+  mutate(
+    group = case_when(
+      a_fall < 0 ~ "Fall slope below 0",
+      a_fall > 3 ~ "Fall slope above 3",
+      .default = "Other items"
+    ),
+    group = factor(
+      group,
+      levels = c("Other items", "Fall slope below 0", "Fall slope above 3")
+    )
+  ) |>
+  arrange(group)
+
+group_n <- slope_groups |>
+  count(group, .drop = FALSE)
+
+ggplot(slope_groups, aes(x = a_fall, y = a_spring, color = group)) +
+  geom_hline(yintercept = 0, color = "grey70") +
+  geom_vline(xintercept = 0, color = "grey70") +
+  geom_abline(linetype = "dashed", color = "grey50") +
+  geom_point(size = 2.2, alpha = 0.8) +
+  coord_equal() +
+  scale_color_manual(
+    values = c(
+      "Other items" = "grey70",
+      "Fall slope below 0" = "#f47230",
+      "Fall slope above 3" = "#00b894"
+    ),
+    breaks = as.character(group_n$group),
+    labels = paste0(group_n$group, " (n = ", group_n$n, ")")
+  ) +
+  labs(
+    title = "IRT Discrimination: Fall vs. Spring",
+    subtitle = "Each point is one item. Points above the dashed line have a higher spring slope",
+    x = "Fall slope (a)",
+    y = "Spring slope (a)",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(color = "grey40"),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom"
+  )
+```
+Most items have slopes between about 0 and 1.5 in both semesters, so the ranges overlap. Individual items don't agree closely, though. The points scatter on both sides of the dashed line, so an item's fall slope doesn't predict its spring slope very closely.
+
+```{r}
+#| label: fig-irt-slopes-paired
+#| fig-width: 6
+#| fig-height: 6
+
+paired_slopes <- irt_slopes |>
+  mutate(higher = factor(if_else(a_spring > a_fall, "Spring", "Fall"), levels = c("Fall", "Spring"))) |>
+  pivot_longer(
+    c(a_fall, a_spring),
+    names_to = "semester",
+    names_prefix = "a_",
+    values_to = "slope"
+  ) |>
+  mutate(semester = factor(semester, levels = c("fall", "spring")))
+
+higher_n <- paired_slopes |>
+  distinct(item_code, higher) |>
+  count(higher, .drop = FALSE)
+
+ggplot(
+  paired_slopes,
+  aes(x = semester, y = slope, group = item_code, color = higher)
+) +
+  geom_hline(yintercept = 0, color = "grey50") +
+  geom_line(alpha = 0.35, linewidth = 0.5) +
+  geom_point(alpha = 0.6, size = 1.5) +
+  scale_x_discrete(
+    labels = c(fall = "Fall", spring = "Spring"),
+    expand = expansion(add = 0.3)
+  ) +
+  scale_color_manual(
+    values = c(Fall = "#4C72B0", Spring = "#C44E52"),
+    breaks = as.character(higher_n$higher),
+    labels = paste0(higher_n$higher, " slope higher (n = ", higher_n$n, ")")
+  ) +
+  labs(
+    title = "IRT Discrimination by Item",
+    subtitle = "Each line is one item. The horizontal line marks a slope of 0",
+    x = NULL,
+    y = "Slope (a)",
+    color = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(color = "grey40"),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom"
+  )
+```
+A slope of 0 means the chance of a correct answer doesn't change with ability. A student with high ability and a student with low ability have the same chance on that item.Below 0: higher-ability students are less likely to answer correctly. Notice that the majority of items below zero are for fall. 
+
+```{r}
+irt_slopes |>
+  summarise(
+    fall_below_0 = sum(a_fall < 0),
+    spring_below_0 = sum(a_spring < 0)
+  )
+```
+In fall, higher-ability students answered those 20 items correctly less often than lower-ability students did. In spring this happened for 2 items
+
 ## Person fit
 
-Zh < −1.96 flags a response pattern that doesn't fit the student's estimated ability (for example, hard items right and easy items wrong).
+The IRT model predicts, for each answer, the chance a student with a given ability answers that item correctly. A student's pattern fits when the right and wrong answers match those chances reasonably well. Misfit means the pattern is unlikely under the model, such as missing several easy items while answering hard items correctly.
+
+Zh is a statistic computed for each student. It compares how likely the student's actual answers were with how likely they were expected to be, scaled so that it is about a standard normal value (mean 0, SD 1) when the model fits. Zh < −1.96 flags a response pattern that doesn't fit the student's estimated ability (for example, hard items right and easy items wrong).
 
 ```{r}
 #| label: person-fit
