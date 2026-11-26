@@ -1,0 +1,341 @@
+---
+title: "Student-Level Data - Homework, Attendance, and Exam Scores"
+author: "RW"
+execute:
+  warning: false
+  message: false
+format:
+  html:
+    toc: true
+    toc-location: right
+    toc-depth: 4
+    toc-expand: true
+    code-fold: true
+    code-summary: "Show code"
+    code-copy: true
+embed-resources: true
+editor: source
+---
+
+Builds one row per student × exam (Exams 1–3). The outcome is the multiple-choice exam percentage. Predictors are online homework, written homework, and attendance before each exam, in cumulative and window versions.
+
+Requires `data/attendance-crosswalk.xlsx` from `build-attendance-crosswalk.R` (sheets `columns` and `iclicker_link`).
+
+# Packages
+
+```{r}
+library(tidyverse)
+library(openxlsx)
+```
+
+# Inputs
+
+## Gradebooks, iClicker exports, and attendance crosswalk
+
+```{r}
+files <- list.files(file.path("data", "grade"), pattern = "\\.csv$", full.names = TRUE) |>
+  set_names(\(f) tools::file_path_sans_ext(basename(f)))
+
+iclicker_files <- list.files(file.path("data", "iclicker"), pattern = "\\.csv$", full.names = TRUE) |>
+  set_names(\(f) tools::file_path_sans_ext(basename(f)))
+
+crosswalk <- read.xlsx(
+  file.path("data", "attendance-crosswalk.xlsx"),
+  sheet = "columns",
+  detectDates = TRUE
+) |>
+  as_tibble()
+
+iclicker_link <- read.xlsx(
+  file.path("data", "attendance-crosswalk.xlsx"),
+  sheet = "iclicker_link"
+) |>
+  as_tibble() |>
+  mutate(across(everything(), as.character))
+```
+
+## Exam dates
+
+"Before an exam" means strictly before the exam date. The window for each exam starts on the previous exam's date.
+
+```{r}
+exam_dates <- tribble(
+  ~semester, ~exam,     ~exam_date,
+  "fall",    "exam_01", "2025-09-20",
+  "fall",    "exam_02", "2025-10-11",
+  "fall",    "exam_03", "2025-11-01",
+  "spring",  "exam_01", "2026-02-18",
+  "spring",  "exam_02", "2026-03-11",
+  "spring",  "exam_03", "2026-04-08"
+) |>
+  mutate(
+    exam_date = as.Date(exam_date),
+    prev_date = lag(exam_date),
+    .by = semester
+  )
+
+exam_dates
+```
+
+## Homework-to-exam mapping
+
+HW1–2 precede Exam 1, HW3 precedes Exam 2, and HW4 precedes Exam 3.
+
+```{r}
+hw_exam <- tibble(hw = 1:4, exam_n = c(1L, 1L, 2L, 3L))
+```
+
+# Read gradebooks
+
+Every cell is read as text so non-numeric codes can be handled before converting to numbers. Rules:
+
+- The test student (`Student, Test`) is dropped.
+- Attendance: `1` = attended; `0` and `EX` (excused) = not attended.
+- Attendance `N/A` = session does not apply to that student (section-specific sessions in Baber and Wu). It is left out of the student's denominator, not scored 0.
+- Blank homework and attendance cells are scored 0.
+- Missing exams and exam scores of exactly 0 are set to `NA` (the student did not take the exam).
+- Exam scores above 1 (extra credit in spring Wood Exam 3 and Wu Exams 2–3) are capped at 1. The uncapped value is kept in `exam_pct_raw`.
+- Percentages use each file's "Points Possible" row.
+
+```{r}
+read_gradebook <- function(path, attendance_cols) {
+  raw <- read_csv(path, col_types = cols(.default = col_character()), name_repair = "minimal")
+  names(raw) <- make.unique(str_remove(names(raw), "\\s*\\(\\d+\\)$"))
+
+  keep <- names(raw)[
+    str_detect(names(raw), "^HW-\\d+ (Online|Written)$") |
+      str_detect(names(raw), "^210 Exam [12]- Requires|^210 Exam 3-MC-") |
+      names(raw) %in% attendance_cols
+  ]
+
+  possible <- raw |>
+    filter(str_detect(Student, "Points Possible")) |>
+    select(all_of(keep)) |>
+    pivot_longer(everything(), names_to = "column", values_to = "possible") |>
+    mutate(possible = parse_number(possible))
+
+  raw |>
+    filter(
+      !is.na(ID),
+      !str_detect(Student, "Points Possible"),
+      !Student %in% "Student, Test"
+    ) |>
+    select(id = ID, all_of(keep)) |>
+    pivot_longer(-id, names_to = "column", values_to = "value") |>
+    left_join(possible, by = "column") |>
+    mutate(
+      value = str_trim(value),
+      type = case_when(
+        str_detect(column, "^HW-") ~ "homework",
+        str_detect(column, "^210 Exam") ~ "exam",
+        .default = "attendance"
+      ),
+      score = parse_number(value, na = c("", "NA", "N/A", "EX")),
+      score = case_when(
+        type == "exam" ~ score,
+        type == "attendance" & value %in% "N/A" ~ NA_real_,
+        .default = replace_na(score, 0)
+      ),
+      pct = score / possible,
+      hw = as.integer(str_extract(column, "(?<=^HW-)\\d+")),
+      hw_part = str_to_lower(str_extract(column, "Online|Written")),
+      exam_num = as.integer(str_extract(column, "(?<=^210 Exam )\\d"))
+    )
+}
+```
+
+```{r}
+long <- files |>
+  imap(\(path, f) {
+    att_cols <- crosswalk |>
+      filter(source == "gradebook", file == f, counted %in% TRUE) |>
+      pull(column)
+    read_gradebook(path, att_cols)
+  }) |>
+  list_rbind(names_to = "file") |>
+  separate_wider_delim(
+    file,
+    delim = "-",
+    names = c("year", "semester", "teacher"),
+    cols_remove = FALSE
+  ) |>
+  mutate(instructor = str_to_lower(teacher))
+
+ids <- c("file", "semester", "instructor", "id")
+```
+
+## Read iClicker attendance (spring Wood)
+
+Cells are `1.0` (attended), `0.0`, or `No Response` (both not attended). Students link to the gradebook `id` through `iclicker_link`. iClicker students not in Canvas drop out at the join.
+
+```{r}
+iclicker_att <- iclicker_files |>
+  imap(\(path, f) {
+    att_cols <- crosswalk |>
+      filter(source == "iclicker", file == f, counted %in% TRUE) |>
+      pull(column)
+
+    read_csv(path, col_types = cols(.default = col_character())) |>
+      mutate(
+        iclicker_key = str_to_lower(coalesce(str_remove(Email, "@.*$"), `Student ID`))
+      ) |>
+      select(iclicker_key, all_of(att_cols)) |>
+      pivot_longer(-iclicker_key, names_to = "column", values_to = "value")
+  }) |>
+  list_rbind(names_to = "iclicker_file") |>
+  inner_join(iclicker_link, by = c("iclicker_file", "iclicker_key")) |>
+  left_join(
+    crosswalk |>
+      filter(source == "iclicker") |>
+      select(iclicker_file = file, column, date),
+    by = c("iclicker_file", "column")
+  ) |>
+  transmute(
+    file = "2026-spring-Wood",
+    semester = "spring",
+    instructor = "wood",
+    id,
+    column = paste(iclicker_file, column, sep = ": "),
+    date,
+    value = str_trim(value),
+    score = parse_number(value, na = c("", "NA", "No Response")) |> replace_na(0),
+    possible = 1
+  )
+```
+
+# Outcome
+
+```{r}
+exams <- long |>
+  filter(type == "exam") |>
+  transmute(
+    across(all_of(ids)),
+    exam = sprintf("exam_%02d", exam_num),
+    exam_pct_raw = pct,
+    exam_pct = if_else(pct == 0, NA_real_, pmin(pct, 1))
+  )
+```
+
+# Predictors
+
+## Homework
+
+Online and Written are kept separate. `_cum` averages every homework of that type before the exam; `_win` averages only the homework since the previous exam.
+
+```{r}
+hw <- long |>
+  filter(type == "homework", hw <= 4) |>
+  left_join(hw_exam, by = "hw")
+
+hw_pred <- map(1:3, \(k) {
+  hw |>
+    filter(exam_n <= k) |>
+    summarise(
+      cum = mean(pct),
+      win = mean(pct[exam_n == k]),
+      .by = all_of(c(ids, "hw_part"))
+    ) |>
+    mutate(exam = sprintf("exam_%02d", k))
+}) |>
+  list_rbind() |>
+  pivot_wider(
+    names_from = hw_part,
+    values_from = c(cum, win),
+    names_glue = "hw_{hw_part}_{.value}"
+  )
+```
+
+## Attendance
+
+Proportion of applicable counted sessions attended. `att_cum` uses every session before the exam; `att_win` uses only sessions on or after the previous exam date. Sessions marked `N/A` for a student are excluded from that student's numerator and denominator.
+
+```{r}
+attendance <- bind_rows(
+  long |>
+    filter(type == "attendance") |>
+    left_join(
+      crosswalk |>
+        filter(source == "gradebook") |>
+        select(file, column, date),
+      by = c("file", "column")
+    ) |>
+    select(all_of(ids), column, date, value, score, possible),
+  iclicker_att
+)
+
+att_pred <- attendance |>
+  inner_join(exam_dates, by = "semester", relationship = "many-to-many") |>
+  filter(date < exam_date) |>
+  mutate(
+    in_window = is.na(prev_date) | date >= prev_date,
+    applies = !is.na(score)
+  ) |>
+  summarise(
+    att_cum = sum(score[applies]) / sum(possible[applies]),
+    att_win = sum(score[applies & in_window]) / sum(possible[applies & in_window]),
+    n_sessions_cum = sum(applies),
+    n_sessions_win = sum(applies & in_window),
+    .by = all_of(c(ids, "exam"))
+  )
+```
+
+# Combine
+
+```{r}
+student_data <- exams |>
+  left_join(hw_pred, by = c(ids, "exam")) |>
+  left_join(att_pred, by = c(ids, "exam"))
+```
+
+# Checks
+
+## Students per instructor and exam
+
+```{r}
+student_data |> count(semester, instructor, exam)
+```
+
+## Sessions per window
+
+Should be constant within a file, except Baber and Wu, where section-specific `N/A` sessions make it vary by student.
+
+```{r}
+student_data |>
+  summarise(
+    across(c(n_sessions_cum, n_sessions_win), list(min = min, max = max)),
+    .by = c(semester, instructor, exam)
+  ) |>
+  arrange(semester, instructor, exam)
+```
+
+## Blank attendance cells
+
+Each file had about one row's worth of blank attendance cells before the test student was dropped. Blanks left here are scored 0.
+
+```{r}
+attendance |>
+  summarise(
+    n_blank = sum(is.na(value) | value == ""),
+    n_na_session = sum(value %in% "N/A"),
+    .by = file
+  )
+```
+
+## Missing values
+
+```{r}
+student_data |>
+  summarise(
+    across(
+      c(exam_pct, starts_with("hw_"), att_cum, att_win),
+      \(x) sum(is.na(x))
+    ),
+    .by = file
+  )
+```
+
+# Save
+
+```{r}
+write_csv(student_data, file.path("data", "student-level.csv"))
+```
