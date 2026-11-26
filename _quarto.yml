@@ -2,10 +2,17 @@ project:
   type: website
   output-dir: docs
   render:
-    - "*.qmd"
+    - index.qmd
+    - "fall/*.qmd"
+    - "spring/*.qmd"
+    - drift-comparison.qmd
+    - build-student-data.qmd
+    - descriptives.qmd
+    - models.qmd
+    - item-models.qmd
+    - ceiling-drift.qmd
     - "!R/"
     - "!exam-analysis.qmd"
-    - "!fall-spring-drift.qmd"
 
 website:
   title: "PSYC 210 Item Analysis"
@@ -39,6 +46,18 @@ website:
         menu: 
           - href: drift-comparison.qmd
             text: "Fall vs. Spring Drift"
+      - text: "Homework & Attendance"
+        menu: 
+          - href: build-student-data.qmd
+            text: "Data Build"
+          - href: descriptives.qmd
+            text: "Descriptives"
+          - href: models.qmd
+            text: "Student-Level Models"
+          - href: item-models.qmd
+            text: "Item-Level Models"
+          - href: ceiling-drift.qmd
+            text: "Ceiling & Drift"
 
 format:
   html:
