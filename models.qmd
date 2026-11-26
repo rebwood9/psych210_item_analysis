@@ -1,0 +1,360 @@
+---
+title: "Student-Level Models - Homework, Attendance, and Exam Scores by Semester"
+author: "RW"
+execute:
+  warning: false
+  message: false
+format:
+  html:
+    toc: true
+    toc-location: right
+    toc-depth: 4
+    toc-expand: true
+    code-fold: true
+    code-summary: "Show code"
+    code-copy: true
+embed-resources: true
+editor: source
+---
+
+Tests whether homework and attendance predict exam scores differently in Fall 2025 (exams at home, lockdown browser) and Spring 2026 (exams in the classroom).
+
+**The key test is each `predictor × semester` interaction** (the change in slope from fall to spring). "Significant in fall, not in spring" is not the test.
+
+Expected pattern: homework slopes weaken in spring; the attendance slope holds in both semesters.
+
+Requires `data/student-level.csv` from `build-student-data.qmd`.
+
+# Packages
+
+```{r}
+library(tidyverse)
+library(glmmTMB)
+library(easystats)
+```
+
+# Data
+
+Model setup:
+
+- Outcome: MC exam score in percentage points (0–100). Non-takers are `NA` and dropped; extra credit is capped at 100.
+- Predictors: grand-mean centered and scaled so 1 unit = 10 percentage points. A coefficient is the change in exam points per 10-point increase in the predictor, at the average predictor value.
+- `semester`: fall is the reference, so `predictor:semesterspring` is the slope change in spring.
+- `exam × semester`: lets mean exam scores differ by exam within each semester (fall drifts down across exams, spring drifts up).
+- `instructor`: fixed effect, Marshall as reference.
+- `(1 | student)`: random intercept. The student key is semester + `id`, so a student who appears in both semesters is not treated as one person.
+- `dispformula = ~semester`: separate residual variance for each semester. Fall exam variance is about a quarter of spring's.
+
+```{r}
+student_data <- read_csv(file.path("data", "student-level.csv"), show_col_types = FALSE)
+
+predictors <- c(
+  "hw_online_cum", "hw_online_win",
+  "hw_written_cum", "hw_written_win",
+  "att_cum", "att_win"
+)
+
+model_data <- student_data |>
+  filter(!is.na(exam_pct)) |>
+  mutate(
+    exam_pts = exam_pct * 100,
+    semester = factor(semester, levels = c("fall", "spring")),
+    instructor = fct_relevel(factor(instructor), "marshall"),
+    exam = factor(exam),
+    student = paste(semester, id, sep = "_"),
+    across(all_of(predictors), \(x) (x - mean(x)) * 10, .names = "{.col}_c")
+  )
+
+model_data |> count(semester, instructor)
+```
+
+# Main models: cumulative predictors
+
+## Separate models
+
+One predictor at a time. Each slope includes variance the predictor shares with the others.
+
+### Online homework
+
+```{r}
+m_online <- glmmTMB(
+  exam_pts ~ hw_online_cum_c * semester + exam * semester + instructor + (1 | student),
+  dispformula = ~semester,
+  data = model_data,
+  REML = FALSE
+)
+
+model_parameters(m_online)
+tapply(residuals(m_online), model_data$semester, sd)
+estimate_slopes(m_online, trend = "hw_online_cum_c", by = "semester")
+marginaleffects::avg_slopes(m_online, variables = "hw_online_cum_c", by = "semester")
+```
+
+```{r}
+hw_mean <- mean(model_data$hw_online_cum)
+
+pred_online <- estimate_means(
+  m_online,
+  by = c("hw_online_cum_c", "semester"),
+  length = 50
+) |>
+  as_tibble() |>
+  mutate(hw_pct = hw_online_cum_c * 10 + hw_mean * 100)
+
+ggplot(pred_online, aes(x = hw_pct, y = Mean, color = semester, fill = semester)) +
+  geom_ribbon(aes(ymin = CI_low, ymax = CI_high), alpha = 0.2, color = NA) +
+  geom_line(linewidth = 1) +
+  geom_rug(
+    data = model_data,
+    aes(x = hw_online_cum * 100),
+    inherit.aes = FALSE,
+    alpha = 0.1
+  ) +
+  labs(
+    x = "Online homework (cumulative %)",
+    y = "Predicted exam score (MC, %)",
+    color = "Semester",
+    fill = "Semester"
+  ) +
+  theme_minimal()
+```
+
+### Written homework
+
+```{r}
+m_written <- glmmTMB(
+  exam_pts ~ hw_written_cum_c * semester + exam * semester + instructor + (1 | student),
+  dispformula = ~semester,
+  data = model_data,
+  REML = FALSE
+)
+
+model_parameters(m_written)
+tapply(residuals(m_written), model_data$semester, sd)
+estimate_slopes(m_written, trend = "hw_written_cum_c", by = "semester")
+```
+
+```{r}
+hw_mean <- mean(model_data$hw_written_cum)
+
+pred_written <- estimate_means(
+  m_written,
+  by = c("hw_written_cum_c", "semester"),
+  length = 50
+) |>
+  as_tibble() |>
+  mutate(hw_pct = hw_written_cum_c * 10 + hw_mean * 100)
+
+ggplot(pred_written, aes(x = hw_pct, y = Mean, color = semester, fill = semester)) +
+  geom_ribbon(aes(ymin = CI_low, ymax = CI_high), alpha = 0.2, color = NA) +
+  geom_line(linewidth = 1) +
+  geom_rug(
+    data = model_data,
+    aes(x = hw_written_cum * 100),
+    inherit.aes = FALSE,
+    alpha = 0.1
+  ) +
+  labs(
+    x = "Written homework (cumulative %)",
+    y = "Predicted exam score (MC, %)",
+    color = "Semester",
+    fill = "Semester"
+  ) +
+  theme_minimal()
+```
+
+### Attendance
+
+```{r}
+m_att <- glmmTMB(
+  exam_pts ~ att_cum_c * semester + exam * semester + instructor + (1 | student),
+  dispformula = ~semester,
+  data = model_data,
+  REML = FALSE
+)
+
+model_parameters(m_att)
+tapply(residuals(m_att), model_data$semester, sd)
+estimate_slopes(m_att, trend = "att_cum_c", by = "semester")
+```
+
+```{r}
+att_mean <- mean(model_data$att_cum)
+
+pred_att <- estimate_means(
+  m_att,
+  by = c("att_cum_c", "semester"),
+  length = 50
+) |>
+  as_tibble() |>
+  mutate(att_pct = att_cum_c * 10 + att_mean * 100)
+
+ggplot(pred_att, aes(x = att_pct, y = Mean, color = semester, fill = semester)) +
+  geom_ribbon(aes(ymin = CI_low, ymax = CI_high), alpha = 0.2, color = NA) +
+  geom_line(linewidth = 1) +
+  geom_rug(
+    data = model_data,
+    aes(x = att_cum * 100),
+    inherit.aes = FALSE,
+    alpha = 0.1
+  ) +
+  labs(
+    x = "Attendance (cumulative %)",
+    y = "Predicted exam score (MC, %)",
+    color = "Semester",
+    fill = "Semester"
+  ) +
+  theme_minimal()
+```
+
+## Joint model
+
+All three predictors together. Each slope is that predictor's unique contribution. Online and written homework correlate around .65, so expect their joint slopes to be smaller than their separate slopes.
+
+```{r}
+m_joint <- glmmTMB(
+  exam_pts ~ hw_online_cum_c * semester +
+    hw_written_cum_c * semester +
+    att_cum_c * semester +
+    exam * semester +
+    instructor +
+    (1 | student),
+  dispformula = ~semester,
+  data = model_data,
+  REML = FALSE
+)
+
+model_parameters(m_joint)
+```
+
+```{r}
+estimate_slopes(m_joint, trend = "hw_online_cum_c", by = "semester")
+estimate_slopes(m_joint, trend = "hw_written_cum_c", by = "semester")
+estimate_slopes(m_joint, trend = "att_cum_c", by = "semester")
+```
+
+### Diagnostics
+
+```{r}
+check_collinearity(m_joint)
+model_performance(m_joint)
+```
+
+```{r}
+#| fig-height: 10
+check_model(m_joint)
+```
+
+## Null models 
+
+Base model vs main asks whether homework and attendance improve prediction. Main vs joint asks whether the slopes differ by semester. 
+
+```{r}
+m_base <- glmmTMB(
+  exam_pts ~ exam * semester + instructor + (1 | student),
+  dispformula = ~semester,
+  data = model_data,
+  REML = FALSE
+)
+
+m_main <- glmmTMB(
+  exam_pts ~ hw_online_cum_c +
+    hw_written_cum_c +
+    att_cum_c +
+    exam * semester +
+    instructor +
+    (1 | student),
+  dispformula = ~semester,
+  data = model_data,
+  REML = FALSE
+)
+
+compare_performance(m_base, m_main, m_joint)
+anova(m_base, m_main, m_joint)
+```
+
+
+# Sensitivity: window predictors
+
+Same joint model using only homework and attendance since the previous exam. Fewer assignments and sessions per window (one homework each before Exams 2 and 3; 3–6 sessions) add noise, so slopes in both semesters should be weaker.
+
+```{r}
+m_joint_win <- glmmTMB(
+  exam_pts ~ hw_online_win_c * semester +
+    hw_written_win_c * semester +
+    att_win_c * semester +
+    exam * semester +
+    instructor +
+    (1 | student),
+  dispformula = ~semester,
+  data = model_data,
+  REML = FALSE
+)
+
+model_parameters(m_joint_win)
+```
+
+```{r}
+estimate_slopes(m_joint_win, trend = "hw_online_win_c", by = "semester")
+estimate_slopes(m_joint_win, trend = "hw_written_win_c", by = "semester")
+estimate_slopes(m_joint_win, trend = "att_win_c", by = "semester")
+```
+
+# Sensitivity: within-semester standardized
+
+Fall exam scores have about a quarter of spring's variance, which shrinks fall slopes in raw points and biases against the hypothesis. Here the outcome is z-scored within semester × exam and predictors within semester, so slopes compare relative standing within each semester rather than raw points. Residual variance is roughly equal by construction, so the model uses a single dispersion.
+
+```{r}
+std_data <- model_data |>
+  mutate(exam_z = as.numeric(scale(exam_pts)), .by = c(semester, exam)) |>
+  mutate(
+    across(
+      c(hw_online_cum, hw_written_cum, att_cum),
+      \(x) as.numeric(scale(x)),
+      .names = "{.col}_z"
+    ),
+    .by = semester
+  )
+
+m_joint_std <- glmmTMB(
+  exam_z ~ hw_online_cum_z * semester +
+    hw_written_cum_z * semester +
+    att_cum_z * semester +
+    exam * semester +
+    instructor +
+    (1 | student),
+  data = std_data,
+  REML = FALSE
+)
+
+model_parameters(m_joint_std)
+```
+
+```{r}
+estimate_slopes(m_joint_std, trend = "hw_online_cum_z", by = "semester")
+estimate_slopes(m_joint_std, trend = "hw_written_cum_z", by = "semester")
+estimate_slopes(m_joint_std, trend = "att_cum_z", by = "semester")
+```
+
+# Summary of the key tests
+
+Interaction terms only, across the main and sensitivity models.
+
+```{r}
+list(
+  separate_online = m_online,
+  separate_written = m_written,
+  separate_attendance = m_att,
+  joint_cum = m_joint,
+  joint_window = m_joint_win,
+  joint_standardized = m_joint_std
+) |>
+  map(\(m) {
+    model_parameters(m, effects = "fixed", component = "conditional") |>
+      as_tibble() |>
+      filter(str_detect(Parameter, "_(c|z):semesterspring$"))
+  }) |>
+  list_rbind(names_to = "model") |>
+  select(model, Parameter, Coefficient, CI_low, CI_high, p) |>
+  mutate(across(where(is.numeric), \(x) round(x, 3)))
+```
