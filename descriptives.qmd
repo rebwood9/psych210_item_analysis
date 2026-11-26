@@ -1,0 +1,126 @@
+---
+title: "Descriptives - Exam Scores and Predictors by Semester"
+author: "RW"
+execute:
+  warning: false
+  message: false
+format:
+  html:
+    toc: true
+    toc-location: right
+    toc-depth: 4
+    toc-expand: true
+    code-fold: true
+    code-summary: "Show code"
+    code-copy: true
+embed-resources: true
+editor: source
+---
+
+Descriptives to review before fitting models. Two questions:
+
+1. How strong is the fall ceiling? Compressed fall scores shrink every fall slope, which biases against the hypothesis.
+2. How common are zeros in each predictor? Zeros mix ability with submission.
+
+Requires `data/student-level.csv` from `build-student-data.qmd`.
+
+# Packages
+
+```{r}
+library(tidyverse)
+library(easystats)
+```
+
+# Data
+
+```{r}
+student_data <- read_csv(file.path("data", "student-level.csv"), show_col_types = FALSE)
+
+predictors <- c(
+  "hw_online_cum", "hw_online_win",
+  "hw_written_cum", "hw_written_win",
+  "att_cum", "att_win"
+)
+```
+
+## Students per semester and exam
+
+```{r}
+student_data |>
+  summarise(
+    n_students = n_distinct(id),
+    n_exam_scores = sum(!is.na(exam_pct)),
+    .by = c(semester, exam)
+  ) |>
+  arrange(exam, semester)
+```
+
+# Exam scores
+
+## Distributions
+
+Look for fall skewness well below 0 compared with spring. A maximum above 1 means an exam had extra credit.
+
+```{r}
+student_data |>
+  group_by(semester, exam) |>
+  describe_distribution(exam_pct)
+```
+
+## Ceiling
+
+```{r}
+student_data |>
+  summarise(
+    prop_ge_90 = mean(exam_pct >= 0.9, na.rm = TRUE),
+    prop_100 = mean(exam_pct >= 1, na.rm = TRUE),
+    .by = c(semester, exam)
+  ) |>
+  arrange(exam, semester)
+```
+
+```{r}
+#| fig-width: 9
+#| fig-height: 4
+ggplot(student_data, aes(x = exam_pct, fill = semester)) +
+  geom_histogram(binwidth = 0.05, boundary = 1, position = "identity", alpha = 0.5) +
+  facet_wrap(~exam) +
+  scale_x_continuous(labels = scales::label_percent()) +
+  labs(x = "Exam score (MC)", y = "Students", fill = "Semester") +
+  theme_minimal()
+```
+
+# Predictors
+
+## Distributions
+
+```{r}
+student_data |>
+  group_by(semester, exam) |>
+  describe_distribution(all_of(predictors))
+```
+
+## Zeros
+
+Proportion of students with a 0 on each predictor. Expect more zeros in `_win` than `_cum`. A large gap between semesters means a slope difference could reflect submission rather than the format change.
+
+```{r}
+student_data |>
+  summarise(
+    across(all_of(predictors), \(x) mean(x == 0, na.rm = TRUE)),
+    n = n(),
+    .by = c(semester, exam)
+  ) |>
+  arrange(exam, semester)
+```
+
+## Correlations among predictors
+
+A joint model shows only unique contributions, so strongly correlated predictors will split shared variance. Cumulative versions only.
+
+```{r}
+student_data |>
+  group_by(semester) |>
+  select(semester, hw_online_cum, hw_written_cum, att_cum) |>
+  correlation()
+```
