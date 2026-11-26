@@ -1,0 +1,82 @@
+---
+title: "Untitled"
+---
+
+# Compare column headers across grade files in data/grades
+# File names follow year-semester-teacher (e.g., 2025-fall-Baber.csv)
+
+```{r}
+library(tidyverse)
+
+# Path is relative to the working directory (your project root)
+files <- list.files(file.path("data", "grade"), pattern = "\\.csv$", full.names = TRUE) |>
+  set_names(\(f) tools::file_path_sans_ext(basename(f)))
+```
+
+# Read headers only (n_max = 0); "minimal" keeps the raw names as they appear
+```{r}
+headers <- files |>
+  map(\(f) {
+    names(read_csv(f, n_max = 0, show_col_types = FALSE, name_repair = "minimal"))
+  }) |>
+  enframe(name = "file", value = "column") |>
+  unnest_longer(column, indices_to = "position") |>
+  separate_wider_delim(
+    file,
+    delim = "-",
+    names = c("year", "semester", "teacher"),
+    cols_remove = FALSE
+  ) |>
+  mutate(column = str_remove(column, "\\s*\\(\\d+\\)$"))
+
+n_total <- n_distinct(headers$file)
+```
+
+# One row per header, one TRUE/FALSE column per file
+```{r}
+header_matrix <- headers |>
+  distinct(file, column) |>
+  mutate(present = TRUE) |>
+  pivot_wider(names_from = file, values_from = present, values_fill = FALSE)
+
+header_matrix <- header_matrix |>
+  mutate(
+    n_files = rowSums(across(-column)),
+    # Canvas question columns start with "<id>:" (same pattern as item-analysis.R)
+    is_question = str_detect(column, "^\\d+:"),
+    .after = column
+  ) |>
+  arrange(desc(n_files), column)
+
+# Headers in every file
+shared <- header_matrix |>
+  filter(n_files == n_total) |>
+  select(column, is_question)
+
+# Headers missing from at least one file
+different <- header_matrix |>
+  filter(n_files < n_total)
+
+# Headers that differ only by case or spacing (likely rename candidates)
+near_matches <- headers |>
+  distinct(file, column) |>
+  mutate(key = str_to_lower(str_squish(column))) |>
+  summarise(
+    variants = list(unique(column)),
+    n_variants = n_distinct(column),
+    files = str_flatten(file, collapse = ", "),
+    .by = key
+  ) |>
+  filter(n_variants > 1)
+
+# Column order differences for shared non-question headers
+position_check <- headers |>
+  filter(column %in% shared$column, !str_detect(column, "^\\d+:")) |>
+  select(file, column, position) |>
+  pivot_wider(names_from = file, values_from = position)
+
+shared
+different
+near_matches
+position_check
+```
