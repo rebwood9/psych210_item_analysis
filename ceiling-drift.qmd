@@ -1,0 +1,447 @@
+---
+title: "Ceiling effect and item drift"
+format: html
+execute:
+  warning: false
+  message: false
+---
+
+Follow-up to `models.qmd`, `item-models.qmd`, and `drift-comparison.qmd`. Render `item-models.qmd` first; it writes `data/item-data.rds` and `data/item-models.rds`.
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(glmmTMB)
+library(easystats)
+library(marginaleffects)
+library(mirt)
+
+options(marginaleffects_safe = FALSE)
+
+student <- read_csv(
+  file.path("data", "student-level.csv"),
+  show_col_types = FALSE
+) |>
+  filter(!is.na(exam_pct))
+
+item_data <- read_rds(file.path("data", "item-data.rds"))
+item_models <- read_rds(file.path("data", "item-models.rds"))
+```
+
+# 1. Showing the ceiling
+
+## Exam score distributions
+
+```{r}
+#| label: fig-score-dist
+#| fig-width: 9
+#| fig-height: 5
+
+ceiling_share <- student |>
+  summarise(share_90 = mean(exam_pct >= 0.9), .by = c(semester, exam))
+
+ggplot(student, aes(x = exam_pct * 100)) +
+  geom_histogram(binwidth = 2.5, boundary = 100, fill = "#4C72B0", color = "white") +
+  geom_vline(xintercept = 90, linetype = "dashed", color = "grey40") +
+  geom_text(
+    data = ceiling_share,
+    aes(x = 40, y = Inf, label = paste0(round(share_90 * 100), "% at or above 90")),
+    vjust = 1.5,
+    inherit.aes = FALSE
+  ) +
+  facet_grid(semester ~ exam) +
+  labs(
+    title = "Exam Scores by Semester",
+    x = "Exam score (%)",
+    y = "Students"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"), panel.grid.minor = element_blank())
+```
+
+## Items near ceiling
+
+```{r}
+#| label: items-near-ceiling
+
+item_data |>
+  summarise(p_correct = mean(correct), .by = c(semester, exam, item)) |>
+  summarise(
+    items = n(),
+    items_95 = sum(p_correct >= 0.95),
+    share_95 = round(mean(p_correct >= 0.95), 2),
+    .by = c(semester, exam)
+  )
+```
+
+## Same slope, two scales
+
+One model (online homework, separate). The left panel is the scale the model is fit on; the right panel is what the same slopes look like as probabilities.
+
+```{r}
+#| label: fig-two-scales
+#| fig-width: 9
+#| fig-height: 4.5
+
+online_mean <- mean(student$hw_online_cum)
+online_sd <- sd(student$hw_online_cum)
+
+online_grid <- seq(
+  quantile(item_data$hw_online_z, 0.02),
+  max(item_data$hw_online_z),
+  length.out = 40
+)
+
+two_scales <- c(
+  "Log-odds (model scale)" = "link",
+  "Probability correct" = "response"
+) |>
+  map(\(t) {
+    avg_predictions(
+      item_models$separate_online,
+      newdata = datagrid(
+        model = item_models$separate_online,
+        hw_online_z = online_grid,
+        semester = c("fall", "spring"),
+        exam = levels(item_data$exam),
+        instructor = "marshall"
+      ),
+      by = c("hw_online_z", "semester"),
+      type = t,
+      re.form = NA
+    ) |>
+      as_tibble()
+  }) |>
+  list_rbind(names_to = "scale") |>
+  mutate(hw_online_pct = (hw_online_z * online_sd + online_mean) * 100)
+
+ggplot(two_scales, aes(x = hw_online_pct, y = estimate, color = semester, fill = semester)) +
+  geom_ribbon(aes(ymin = conf.low, ymax = conf.high), alpha = 0.2, color = NA) +
+  geom_line(linewidth = 1) +
+  facet_wrap(~scale, scales = "free_y") +
+  scale_color_manual(values = c(fall = "#4C72B0", spring = "#C44E52")) +
+  scale_fill_manual(values = c(fall = "#4C72B0", spring = "#C44E52")) +
+  labs(
+    title = "Online Homework and Correct Answers",
+    subtitle = "Typical Marshall student and item, averaged over exams",
+    x = "Cumulative online homework (%)",
+    y = NULL,
+    color = "Semester",
+    fill = "Semester"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    plot.subtitle = element_text(color = "grey40"),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom"
+  )
+```
+
+# 2. Accounting for the ceiling at the student level
+
+Same structure as `models.qmd`, with an ordered beta outcome on `exam_pct` (0–1, allows exact 0s and 1s). Coefficients are on the logit scale.
+
+```{r}
+#| label: ordbeta-data
+
+ob_data <- student |>
+  mutate(
+    hw_online_c = (hw_online_cum - mean(hw_online_cum)) * 10,
+    hw_written_c = (hw_written_cum - mean(hw_written_cum)) * 10,
+    att_c = (att_cum - mean(att_cum)) * 10,
+    student = paste(semester, id, sep = "_"),
+    semester = factor(semester, levels = c("fall", "spring")),
+    instructor = relevel(factor(instructor), ref = "marshall")
+  )
+```
+
+```{r}
+#| label: ob-online
+#| cache: true
+
+m_ob_online <- glmmTMB(
+  exam_pct ~ hw_online_c * semester + exam * semester + instructor + (1 | student),
+  dispformula = ~semester,
+  family = ordbeta(),
+  data = ob_data
+)
+```
+
+```{r}
+#| label: ob-written
+#| cache: true
+
+m_ob_written <- glmmTMB(
+  exam_pct ~ hw_written_c * semester + exam * semester + instructor + (1 | student),
+  dispformula = ~semester,
+  family = ordbeta(),
+  data = ob_data
+)
+```
+
+```{r}
+#| label: ob-att
+#| cache: true
+
+m_ob_att <- glmmTMB(
+  exam_pct ~ att_c * semester + exam * semester + instructor + (1 | student),
+  dispformula = ~semester,
+  family = ordbeta(),
+  data = ob_data
+)
+```
+
+```{r}
+#| label: ob-joint
+#| cache: true
+
+m_ob_joint <- glmmTMB(
+  exam_pct ~ hw_online_c * semester + hw_written_c * semester + att_c * semester +
+    exam * semester + instructor + (1 | student),
+  dispformula = ~semester,
+  family = ordbeta(),
+  data = ob_data
+)
+```
+
+```{r}
+#| label: ob-results
+
+ob_models <- list(
+  separate_online = m_ob_online,
+  separate_written = m_ob_written,
+  separate_attendance = m_ob_att,
+  joint = m_ob_joint
+)
+
+ob_models |>
+  map(\(m) {
+    tibble(
+      converged = as.logical(check_convergence(m)),
+      pd_hessian = m$sdr$pdHess
+    )
+  }) |>
+  list_rbind(names_to = "model")
+
+ob_models |>
+  map(\(m) {
+    model_parameters(m, effects = "fixed", component = "conditional") |>
+      as_tibble() |>
+      filter(str_detect(Parameter, "_c"), !str_detect(Parameter, "exam"))
+  }) |>
+  list_rbind(names_to = "model") |>
+  select(model, Parameter, Coefficient, CI_low, CI_high, p) |>
+  mutate(across(where(is.numeric), \(x) round(x, 3)))
+```
+
+# 3. Is the semester shift in item difficulty unusual?
+
+## Benchmark against instructor-level item variation
+
+`section` = semester × instructor (Marshall fall and Marshall spring are separate). `item:section` is how much an item's difficulty varies between instructors within a semester. `item:semester` is the semester shift beyond that.
+
+```{r}
+#| label: bench-data
+
+item_data <- item_data |>
+  mutate(section = paste(semester, instructor, sep = "_"))
+```
+
+```{r}
+#| label: d-bench
+#| cache: true
+
+d_bench <- glmmTMB(
+  correct ~ exam * semester + instructor +
+    (1 | student) + (1 | item) + (1 | item:semester) + (1 | item:section),
+  data = item_data,
+  family = binomial
+)
+```
+
+## Marshall only (same instructor both semesters)
+
+```{r}
+#| label: d-marshall
+#| cache: true
+
+marshall_data <- item_data |>
+  filter(instructor == "marshall")
+
+contrasts(marshall_data$exam) <- contr.sum(3)
+
+d_marshall <- glmmTMB(
+  correct ~ exam * semester +
+    (1 | student) + (1 | item) + (1 | item:semester),
+  data = marshall_data,
+  family = binomial
+)
+```
+
+```{r}
+#| label: bench-results
+
+list(benchmark = d_bench, marshall_only = d_marshall) |>
+  map(\(m) {
+    tibble(
+      converged = as.logical(check_convergence(m)),
+      pd_hessian = m$sdr$pdHess,
+      singular = check_singularity(m)
+    )
+  }) |>
+  list_rbind(names_to = "model")
+
+list(benchmark = d_bench, marshall_only = d_marshall) |>
+  map(\(m) {
+    model_parameters(m, effects = "random", component = "conditional") |>
+      as_tibble() |>
+      select(Group, Coefficient)
+  }) |>
+  list_rbind(names_to = "model") |>
+  mutate(across(where(is.numeric), \(x) round(x, 3)))
+```
+
+# 4. IRT: discrimination and person fit
+
+One row per student (all three exams), one column per item. Each student saw a subset of items, so the matrix is sparse; mirt treats unseen items as missing.
+
+Assumptions:
+
+- One ability per student across Exams 1–3.
+- Only items seen in both semesters, with at least 5 correct and 5 incorrect answers in each semester. Items closer to the ceiling than that give unstable slopes.
+- 2PL only. A 3PL lower asymptote needs far more than ~120 responses per item per semester.
+
+```{r}
+#| label: irt-data
+
+irt_keep <- item_data |>
+  summarise(
+    n_right = sum(correct),
+    n_wrong = sum(correct == 0),
+    .by = c(item, semester)
+  ) |>
+  summarise(
+    keep = n() == 2 & all(n_right >= 5 & n_wrong >= 5),
+    .by = item
+  ) |>
+  filter(keep) |>
+  mutate(item_code = sprintf("i%03d", row_number()))
+
+irt_wide <- item_data |>
+  inner_join(irt_keep, by = "item") |>
+  select(student, semester, item_code, correct) |>
+  pivot_wider(names_from = item_code, values_from = correct) |>
+  arrange(semester, student)
+
+irt_resp <- irt_wide |>
+  select(starts_with("i")) |>
+  as.data.frame()
+
+irt_group <- as.character(irt_wide$semester)
+
+tibble(
+  items_kept = nrow(irt_keep),
+  items_dropped = n_distinct(item_data$item) - nrow(irt_keep),
+  students = nrow(irt_wide)
+)
+```
+
+## Models
+
+`irt_free`: every item's slope and intercept free in each semester; each semester's ability scaled to mean 0, SD 1.
+
+`irt_equal`: slopes equal across semesters, spring ability variance free. Spring variance > 1 means items discriminate more in spring overall.
+
+```{r}
+#| label: irt-fit
+#| cache: true
+
+irt_free <- multipleGroup(
+  irt_resp,
+  model = 1,
+  group = irt_group,
+  itemtype = "2PL",
+  verbose = FALSE
+)
+
+irt_equal <- multipleGroup(
+  irt_resp,
+  model = 1,
+  group = irt_group,
+  itemtype = "2PL",
+  invariance = c("slopes", "free_var"),
+  verbose = FALSE
+)
+```
+
+```{r}
+#| label: irt-results
+
+# Item-specific slope differences beyond an overall shift
+anova(irt_equal, irt_free)
+
+# Spring ability variance under equal slopes (fall fixed at 1)
+coef(irt_equal, simplify = TRUE)$spring$cov
+
+irt_slopes <- c("fall", "spring") |>
+  set_names() |>
+  map(\(g) {
+    coef(irt_free, simplify = TRUE)[[g]]$items |>
+      as_tibble(rownames = "item_code") |>
+      select(item_code, a1)
+  }) |>
+  list_rbind(names_to = "semester") |>
+  pivot_wider(names_from = semester, values_from = a1, names_prefix = "a_")
+
+irt_slopes |>
+  summarise(
+    items = n(),
+    median_a_fall = median(a_fall),
+    median_a_spring = median(a_spring),
+    share_higher_spring = mean(a_spring > a_fall)
+  ) |>
+  mutate(across(where(is.numeric), \(x) round(x, 3)))
+```
+
+```{r}
+#| label: fig-irt-slopes
+#| fig-width: 6
+#| fig-height: 6
+
+ggplot(irt_slopes, aes(x = a_fall, y = a_spring)) +
+  geom_abline(linetype = "dashed", color = "grey50") +
+  geom_point(alpha = 0.5, color = "#4C72B0") +
+  coord_equal() +
+  labs(
+    title = "IRT Discrimination: Fall vs. Spring",
+    caption = "Points above the line discriminate more in spring",
+    x = "Fall slope (a)",
+    y = "Spring slope (a)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(plot.title = element_text(face = "bold"), panel.grid.minor = element_blank())
+```
+
+## Person fit
+
+Zh < −1.96 flags a response pattern that doesn't fit the student's estimated ability (for example, hard items right and easy items wrong).
+
+```{r}
+#| label: person-fit
+#| cache: true
+
+person_fit <- personfit(irt_free) |>
+  as_tibble() |>
+  mutate(semester = irt_group)
+
+person_fit |>
+  summarise(
+    students = n(),
+    mean_Zh = mean(Zh, na.rm = TRUE),
+    share_misfit = mean(Zh < -1.96, na.rm = TRUE),
+    .by = semester
+  ) |>
+  mutate(across(where(is.numeric), \(x) round(x, 3)))
+```
