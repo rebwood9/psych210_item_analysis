@@ -1,0 +1,305 @@
+---
+title: "Item-level models with student predictors"
+format: html
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+
+library(tidyverse)
+library(glmmTMB)
+library(easystats)
+library(marginaleffects)
+
+options(marginaleffects_safe = FALSE)
+
+# reshape_section() and flag_bad_items()
+source(file.path("R", "item-analysis.R"))
+```
+
+## Item-level data
+
+```{r}
+#| label: read-items
+
+item_paths <- expand_grid(
+  semester = c("fall", "spring"),
+  exam = c("exam_01", "exam_02", "exam_03")
+) |>
+  mutate(
+    path = map2(semester, exam, \(s, e) {
+      list.files(
+        file.path("data", s, e),
+        pattern = "\\.csv$",
+        full.names = TRUE
+      )
+    })
+  ) |>
+  unnest(path) |>
+  mutate(instructor = tools::file_path_sans_ext(basename(path)))
+
+# reshape_section() keeps each student's highest attempt
+item_long <- item_paths |>
+  mutate(
+    data = map(path, \(f) {
+      read_csv(
+        f,
+        show_col_types = FALSE,
+        name_repair = \(x) vctrs::vec_as_names(x, repair = "unique", quiet = TRUE)
+      ) |>
+        reshape_section()
+    })
+  ) |>
+  select(-path) |>
+  unnest(data)
+
+# Assumption: an item flagged in either semester is dropped from both,
+# so every remaining item is comparable across semesters
+bad_items <- flag_bad_items(item_long)
+
+bad_items |> count(exam, name = "bad_items")
+```
+
+## Student predictors
+
+```{r}
+#| label: student-predictors
+
+# Assumption: z-scored across both semesters, over student x exam rows,
+# because predictor means and SDs are nearly the same in fall and spring.
+# Students who did not take the exam (exam_pct NA) are dropped, as in models.qmd.
+student <- read_csv(
+  file.path("data", "student-level.csv"),
+  show_col_types = FALSE
+) |>
+  filter(!is.na(exam_pct)) |>
+  mutate(
+    hw_online_z = as.numeric(scale(hw_online_cum)),
+    hw_written_z = as.numeric(scale(hw_written_cum)),
+    att_z = as.numeric(scale(att_cum))
+  ) |>
+  select(semester, exam, id, hw_online_z, hw_written_z, att_z)
+```
+
+## Join
+
+```{r}
+#| label: join
+
+item_data <- item_long |>
+  filter(answered) |>
+  anti_join(bad_items, by = c("exam", "question_title")) |>
+  inner_join(student, by = c("semester", "exam", "id")) |>
+  mutate(
+    student = paste(semester, id, sep = "_"),
+    item = paste(exam, question_title, sep = "_"),
+    semester = factor(semester, levels = c("fall", "spring")),
+    exam = factor(exam),
+    instructor = relevel(factor(instructor), ref = "marshall")
+  )
+
+# Sum-coded exam: the predictor x semester coefficient is the semester
+# change in slope averaged over the three exams
+contrasts(item_data$exam) <- contr.sum(3)
+```
+
+### Join checks (counts only)
+
+```{r}
+#| label: join-checks
+
+# Students in item files with no student-level row (or exam_pct NA)
+item_long |>
+  filter(answered) |>
+  distinct(semester, exam, id) |>
+  anti_join(student, by = c("semester", "exam", "id")) |>
+  count(semester, exam, name = "students_dropped")
+
+# Rows, students, items per semester x exam
+item_data |>
+  summarise(
+    rows = n(),
+    students = n_distinct(student),
+    items = n_distinct(item),
+    items_per_student = rows / students,
+    .by = c(semester, exam)
+  )
+
+# Items seen in both semesters vs. one
+item_overlap <- item_data |>
+  distinct(exam, item, semester) |>
+  count(exam, item, name = "n_semesters")
+
+item_overlap |> count(exam, n_semesters, name = "items")
+
+# Titles seen in one semester only (title mismatches show up here)
+item_data |>
+  distinct(exam, semester, question_title, item) |>
+  semi_join(filter(item_overlap, n_semesters == 1), by = c("exam", "item")) |>
+  select(exam, semester, question_title) |>
+  arrange(exam, question_title)
+```
+
+## Models
+
+```{r}
+#| label: m-item-online
+#| cache: true
+
+m_item_online <- glmmTMB(
+  correct ~ hw_online_z * exam * semester + instructor +
+    (1 | student) + (1 | item) + (1 | item:semester),
+  data = item_data,
+  family = binomial
+)
+```
+
+```{r}
+#| label: m-item-written
+#| cache: true
+
+m_item_written <- glmmTMB(
+  correct ~ hw_written_z * exam * semester + instructor +
+    (1 | student) + (1 | item) + (1 | item:semester),
+  data = item_data,
+  family = binomial
+)
+```
+
+```{r}
+#| label: m-item-att
+#| cache: true
+
+m_item_att <- glmmTMB(
+  correct ~ att_z * exam * semester + instructor +
+    (1 | student) + (1 | item) + (1 | item:semester),
+  data = item_data,
+  family = binomial
+)
+```
+
+```{r}
+#| label: m-item-joint
+#| cache: true
+
+m_item_joint <- glmmTMB(
+  correct ~ hw_online_z * exam * semester +
+    hw_written_z * exam * semester +
+    att_z * exam * semester +
+    instructor +
+    (1 | student) + (1 | item) + (1 | item:semester),
+  data = item_data,
+  family = binomial
+)
+```
+
+### Convergence
+
+```{r}
+#| label: convergence
+
+item_models <- list(
+  separate_online = m_item_online,
+  separate_written = m_item_written,
+  separate_attendance = m_item_att,
+  joint = m_item_joint
+)
+
+item_models |>
+  map(\(m) {
+    tibble(
+      converged = as.logical(check_convergence(m)),
+      pd_hessian = m$sdr$pdHess,
+      singular = check_singularity(m)
+    )
+  }) |>
+  list_rbind(names_to = "model")
+```
+
+## Results
+
+### Logit scale: fall slope and semester change
+
+`<pred>_z` is the fall slope (averaged over exams); `<pred>_z:semesterspring` is the key test.
+
+```{r}
+#| label: results-logit
+
+item_models |>
+  map(\(m) {
+    model_parameters(m, effects = "fixed", component = "conditional") |>
+      as_tibble() |>
+      filter(str_detect(Parameter, "_z"), !str_detect(Parameter, "exam"))
+  }) |>
+  list_rbind(names_to = "model") |>
+  select(model, Parameter, Coefficient, CI_low, CI_high, p) |>
+  mutate(across(where(is.numeric), \(x) round(x, 3)))
+```
+
+### Random effects
+
+```{r}
+#| label: results-random
+
+item_models |>
+  map(\(m) {
+    model_parameters(m, effects = "random", component = "conditional") |>
+      as_tibble() |>
+      select(Parameter, Group, Coefficient)
+  }) |>
+  list_rbind(names_to = "model") |>
+  mutate(across(where(is.numeric), \(x) round(x, 3)))
+```
+
+### Probability scale: average slope per 1 SD, by semester
+
+Descriptive only. The ceiling compresses fall slopes on this scale.
+
+```{r}
+#| label: results-prob
+#| cache: true
+
+list(
+  separate_online = avg_slopes(
+    m_item_online,
+    variables = "hw_online_z",
+    by = "semester",
+    re.form = NA
+  ),
+  separate_written = avg_slopes(
+    m_item_written,
+    variables = "hw_written_z",
+    by = "semester",
+    re.form = NA
+  ),
+  separate_attendance = avg_slopes(
+    m_item_att,
+    variables = "att_z",
+    by = "semester",
+    re.form = NA
+  ),
+  joint = avg_slopes(
+    m_item_joint,
+    variables = c("hw_online_z", "hw_written_z", "att_z"),
+    by = "semester",
+    re.form = NA
+  )
+) |>
+  map(as_tibble) |>
+  list_rbind(names_to = "model") |>
+  select(model, term, semester, estimate, conf.low, conf.high) |>
+  mutate(across(where(is.numeric), \(x) round(x, 3)))
+```
+
+## Save for follow-up analyses
+
+```{r}
+#| label: save
+
+# Used by ceiling-drift.qmd. Contains student IDs; keep in data/.
+write_rds(item_data, file.path("data", "item-data.rds"))
+write_rds(item_models, file.path("data", "item-models.rds"))
+```
