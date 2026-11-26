@@ -189,6 +189,33 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
   </li>  
     </ul>
   </li>
+  <li class="nav-item dropdown ">
+    <a class="nav-link dropdown-toggle" href="#" id="nav-menu-homework--attendance" role="link" data-bs-toggle="dropdown" aria-expanded="false">
+ <span class="menu-text">Homework &amp; Attendance</span>
+    </a>
+    <ul class="dropdown-menu" aria-labelledby="nav-menu-homework--attendance">    
+        <li>
+    <a class="dropdown-item" href="./build-student-data.html">
+ <span class="dropdown-text">Data Build</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="./descriptives.html">
+ <span class="dropdown-text">Descriptives</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="./models.html">
+ <span class="dropdown-text">Student-Level Models</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="./item-models.html">
+ <span class="dropdown-text">Item-Level Models</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="./ceiling-drift.html">
+ <span class="dropdown-text">Ceiling &amp; Drift</span></a>
+  </li>  
+    </ul>
+  </li>
 </ul>
           </div> <!-- /navcollapse -->
             <div class="quarto-navbar-tools">
@@ -221,6 +248,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
   <li><a href="#random-effects" id="toc-random-effects" class="nav-link" data-scroll-target="#random-effects">Random effects</a></li>
   <li><a href="#probability-scale-average-slope-per-1-sd-by-semester" id="toc-probability-scale-average-slope-per-1-sd-by-semester" class="nav-link" data-scroll-target="#probability-scale-average-slope-per-1-sd-by-semester">Probability scale: average slope per 1 SD, by semester</a></li>
   </ul></li>
+  <li><a href="#save-for-follow-up-analyses" id="toc-save-for-follow-up-analyses" class="nav-link" data-scroll-target="#save-for-follow-up-analyses">Save for follow-up analyses</a></li>
   </ul>
 </nav>
     </div>
@@ -533,14 +561,14 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <span id="cb20-2"><a href="#cb20-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">map</span>(\(m) {</span>
 <span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a>    <span class="fu">model_parameters</span>(m, <span class="at">effects =</span> <span class="st">"fixed"</span>, <span class="at">component =</span> <span class="st">"conditional"</span>) <span class="sc">|&gt;</span></span>
 <span id="cb20-4"><a href="#cb20-4" aria-hidden="true" tabindex="-1"></a>      <span class="fu">as_tibble</span>() <span class="sc">|&gt;</span></span>
-<span id="cb20-5"><a href="#cb20-5" aria-hidden="true" tabindex="-1"></a>      <span class="fu">filter</span>(<span class="fu">str_detect</span>(Parameter, <span class="st">"_z$|_z:semesterspring$"</span>))</span>
+<span id="cb20-5"><a href="#cb20-5" aria-hidden="true" tabindex="-1"></a>      <span class="fu">filter</span>(<span class="fu">str_detect</span>(Parameter, <span class="st">"_z"</span>), <span class="sc">!</span><span class="fu">str_detect</span>(Parameter, <span class="st">"exam"</span>))</span>
 <span id="cb20-6"><a href="#cb20-6" aria-hidden="true" tabindex="-1"></a>  }) <span class="sc">|&gt;</span></span>
 <span id="cb20-7"><a href="#cb20-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">list_rbind</span>(<span class="at">names_to =</span> <span class="st">"model"</span>) <span class="sc">|&gt;</span></span>
 <span id="cb20-8"><a href="#cb20-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">select</span>(model, Parameter, Coefficient, CI_low, CI_high, p) <span class="sc">|&gt;</span></span>
 <span id="cb20-9"><a href="#cb20-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="fu">across</span>(<span class="fu">where</span>(is.numeric), \(x) <span class="fu">round</span>(x, <span class="dv">3</span>)))</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </details>
 <div class="cell-output cell-output-stdout">
-<pre><code># A tibble: 20 × 6
+<pre><code># A tibble: 12 × 6
    model               Parameter                Coefficient CI_low CI_high     p
    &lt;chr&gt;               &lt;chr&gt;                          &lt;dbl&gt;  &lt;dbl&gt;   &lt;dbl&gt; &lt;dbl&gt;
  1 separate_online     hw_online_z                    0.166  0.1     0.232 0    
@@ -553,16 +581,8 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
  8 joint               hw_written_z                   0.089  0.007   0.171 0.033
  9 joint               att_z                          0.007 -0.069   0.084 0.853
 10 joint               hw_online_z:semesterspr…       0.019 -0.085   0.123 0.72 
-11 joint               exam1:hw_written_z            -0.001 -0.066   0.064 0.97 
-12 joint               exam2:hw_written_z            -0.079 -0.151  -0.007 0.033
-13 joint               semesterspring:hw_writt…      -0.001 -0.116   0.113 0.984
-14 joint               exam1:att_z                    0.068  0.007   0.128 0.028
-15 joint               exam2:att_z                    0.001 -0.063   0.066 0.965
-16 joint               semesterspring:att_z           0.003 -0.099   0.106 0.947
-17 joint               exam1:semesterspring:hw…      -0.014 -0.098   0.069 0.738
-18 joint               exam2:semesterspring:hw…       0.053 -0.041   0.148 0.268
-19 joint               exam1:semesterspring:at…      -0.088 -0.165  -0.011 0.025
-20 joint               exam2:semesterspring:at…       0.075 -0.007   0.157 0.073</code></pre>
+11 joint               semesterspring:hw_writt…      -0.001 -0.116   0.113 0.984
+12 joint               semesterspring:att_z           0.003 -0.099   0.106 0.947</code></pre>
 </div>
 </div>
 </section>
@@ -654,9 +674,20 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 12 joint               hw_written_z spring      0.016    0.002     0.029</code></pre>
 </div>
 </div>
-
-
 </section>
+</section>
+<section id="save-for-follow-up-analyses" class="level2">
+<h2 class="anchored" data-anchor-id="save-for-follow-up-analyses">Save for follow-up analyses</h2>
+<div class="cell">
+<details class="code-fold">
+<summary>Code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb26"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb26-1"><a href="#cb26-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Used by ceiling-drift.qmd. Contains student IDs; keep in data/.</span></span>
+<span id="cb26-2"><a href="#cb26-2" aria-hidden="true" tabindex="-1"></a><span class="fu">write_rds</span>(item_data, <span class="fu">file.path</span>(<span class="st">"data"</span>, <span class="st">"item-data.rds"</span>))</span>
+<span id="cb26-3"><a href="#cb26-3" aria-hidden="true" tabindex="-1"></a><span class="fu">write_rds</span>(item_models, <span class="fu">file.path</span>(<span class="st">"data"</span>, <span class="st">"item-models.rds"</span>))</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</details>
+</div>
+
+
 </section>
 
 </main> <!-- /main -->
